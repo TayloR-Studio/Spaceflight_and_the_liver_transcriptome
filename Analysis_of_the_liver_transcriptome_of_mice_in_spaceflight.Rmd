@@ -1,0 +1,542 @@
+---
+title: "BIS7017-B Principles of Bioinformatics 246016336 E-Portfolio"
+author: "Taylor Adams - 24016336"
+date: "06-12-2024"
+output:
+  word_document: default
+  html_document: default
+  pdf_document: default
+---
+
+# Transcriptomic Analysis of the Mouse Liver During Spaceflight  
+
+## Background  
+Mice are a good model within scientific research (1) - including for research into how humans respond to extended spaceflight. (2) They are also small, extensively genetically researched, and have short lifespans. (3) We have been sending mice into space since 1950 (4) as part of the studies investigating the effect weightlessness had on mammals prior to sending the first human into space in 1961. (5) Since then, researchers have sent countless mice outside the earth’s atmosphere for various experiments including behavioral studies, (2) pancreas response (6) and reproduction. (7) This research is important as understanding the impacts spaceflight can have on the human body is important (8) for keeping astronauts safe on the International Space Station (ISS).  
+
+The liver is a key organ in the human body, (9) responsible for many functions. Consideration for the liver becomes even more important when on a space diet, (10) so understanding what food can be properly digested is important. While we do not have much existing research on the effects of spaceflight on the human liver, we do have research regarding it's effects on animals. (11) Up-regulation of gene sets for oxidation stress and sulfur metabolism has been seen, meaning that the liver can be more prone to damage. (12) It has also been found that mitochondrial RNA dysregulation can be caused by simulations of the levels and type of radiation experienced in spaceflight. (13)  
+
+Transcriptomics is the study of the transcriptome, comprising of mRNA. Transcriptomics is useful as it shows what is happening in real time, while epigenetic and genetic changes can take a while to have a noticeable change, the transcriptome is constantly changing. (14)
+
+## Methods  
+For this study, eight packages were used. For basic functions - 'tidyverse' (15) was used, and 'here' (16) was used to call the data in. 'knitr' (17) was used for the output tables. 'BiocManager' (18) was used to install other packages specialized for biological analysis, including 'biomaRt' (19) for annotating the data set with the names of the genes using the mouse gene ensembl database and the ENSMUS numbers; 'DESeq2' (20) for differential expression processing, and producing a PCA and volcano plot; 'clusterProfiler' (21) for carrying out the rest of the data processing in order to do enrichment analysis using the 'org.Mm.eg.db' (22) package to once again connect the ENSMUS numbers to the gene names. 'ggrepel' (23) was used to improve graph aesthetics.  
+
+```{r message=FALSE, warning=FALSE}
+library(tidyverse)
+library(here)
+library(knitr)
+library(biomaRt)
+library(DESeq2)
+library(ggrepel)
+library(clusterProfiler)
+library(org.Mm.eg.db)
+```
+
+Data was obtained from the NASA Open Science Data Repository, OSD-48 - 'Rodent Research-1 (RR1) NASA Validation Flight: Mouse liver transcriptomic, proteomic, epigenomic and histology data', specifically the GeneLab Processed RNA-Seq Files, Raw counts data, GLDS-48_rna_seq_Unnormalized_Counts.csv (23)  
+
+During the original investigation, the mice were kept in 4 conditions, for this study, two conditions were looked at - flight and ground control. There were 7 mice in each of these conditions, 2 of which were dissected right after euthanasia, and 5 were kept as a whole carcass until transcriptome analysis. For this investigation, only the carcass mice data will be analysed, in order to reduce any confounding variables. (23)  
+
+The data collected was polyA enriched, stranded and 50 bp single end reads. (23)  
+
+```{r message=FALSE, warning=FALSE}
+#Saves the data to the variable name 'NASA_Data'
+#Pulls the data in from its saved location
+NASA_Data <- read.csv(here('Data/GLDS-48_rna_seq_Unnormalized_Counts.csv')) %>% 
+  #Renames the column 'X' to 'ENSEMBL'
+  dplyr::rename(ENSEMBL = X) %>% 
+  #Removes the unnecessary information about the mice from their names
+  rename_at(vars(matches("Mmus_C57.6J_LVR_")), ~ str_remove(., "Mmus_C57.6J_LVR_")) %>% 
+  #Filters out the mice who were dissected right after euthanasia
+  dplyr::select(!contains('I'))
+
+#Displays the data to confirm it has been properly imported, manipulated and can be viewed, 'kable(head())' to ensure only a few rows of the data frames are displayed to keep the knitted output at a reasonable length, and for a caption to be added
+kable(head(NASA_Data), caption = "Table 1. Data from NASA OSD")
+```
+
+Once the initial data had been called, the ENSMUS numbers column was renamed to ‘ENSEMBL’, to be more informatice,and the mouse specimen names were shortened to remove the superfluous information, so later coding was easier as the column names were shorter. The mice dissected immediately after euthanasia were then removed. (23)  
+
+The first few steps of the data processing were creating new tables and data sets need for further processing. This includes a table where the ENSMUS numbers were made into the row names rather than a column, as some of the data analysis requires just integer data. Data was then pulled in from the Ensembl data base as these are easier to read and more informative. A table of the mouse specimen names, and the two conditions under which they were kept as a factor (flight (FLT) or ground control (GC)) was also made.  
+
+A differential expression object was then made. This used the data frame with just integers and the ENSMUS numbers as row names for the actual numbers, the data frame of mice specimen names and condition for the column names to pair to the factor conditions column to group the data. This object was then transformed a few times to produce objects than can be processed by different further data processes.  
+
+A data frame of just the significant (p adjusted figure < 0.05) and most up/down-regulated genes were selected for further analysis, as 660 genes had significant results, and analysing all of those in more detail is beyond the scope of this study.  
+
+More differential sequence objects were then manipulated, firstly to create a table of the counts for these significant genes with the biggest regulation change, and secondly a gene set enrichment analysis object that can then be used to produce graphs for analysis – one of which contained the gene names in order to produce a more informative and easier to read graph. 
+
+Ensuring the ground control mice were used as the reference group was considered throughout.  
+
+```{r message=FALSE, warning=FALSE}
+#Makes the ENSMUS numbers column into row names
+NASA_Data_row <- NASA_Data %>% 
+  #This does the columns to row names conversion
+  column_to_rownames(var = "ENSEMBL") %>% 
+  #This converts all the data to integers.
+  mutate_at(c('FLT_C_Rep1_M25', 'FLT_C_Rep2_M26', 'FLT_C_Rep3_M27', 'FLT_C_Rep4_M28', 'FLT_C_Rep5_M30', 'GC_C_Rep1_M36', 'GC_C_Rep2_M37', 'GC_C_Rep3_M38', 'GC_C_Rep4_M39', 'GC_C_Rep5_M40'), as.integer) %>% 
+  #Flips which way round the two groups of mice are - ensures they are leveled correctly (Ground is the baseline)
+  relocate(c(FLT_C_Rep1_M25, FLT_C_Rep2_M26, FLT_C_Rep3_M27, FLT_C_Rep4_M28, FLT_C_Rep5_M30), .after = c(GC_C_Rep1_M36, GC_C_Rep2_M37, GC_C_Rep3_M38, GC_C_Rep4_M39, GC_C_Rep5_M40))
+
+#Pulls in the mouse gene names from the Ensembl database 
+mart <- useEnsembl(biomart = 'genes', dataset = 'mmusculus_gene_ensembl')
+#Sets up a variable containing all the ENSMUS numbers
+genes <- NASA_Data$ENSEMBL
+#Matches the ENSMUS numbers to the gene names using the two variables created above ('mart' and 'genes')
+G_list <- getBM(filters= "ensembl_gene_id", attributes= c('ensembl_gene_id','mgi_symbol'),values=genes,mart= mart)
+#This merges the G_list table with the original NASA_Data table by each of the data frames ENSMUS number columns. the original table was used instead of the table with the ENSMUS as row names because a. this would have been harder to match the two data frames and b. the point of the ENSMUS as row names database was 
+NASA_Data_anno <- merge(NASA_Data,G_list,by.x="ENSEMBL",by.y="ensembl_gene_id", all=T) %>% 
+  #And then the gene names (mgi_symbol) is moved to be at the end of the table, after the ENSMUS numbers so the two can be viewed together
+  relocate(mgi_symbol, .after = ENSEMBL)
+
+#Converts the columns names of NASA_Data_row to being a column themselves in a data frame
+mice_table <- data.frame(colnames(NASA_Data_row)) %>% 
+  #The extracted NASA_Data_row column names turned into a data frame have the default name of 'colnames.NASA_Data_row.', so this fixes the name to the more appropriate 'Mouse_specimen'
+  dplyr::rename(Mouse_specimen = colnames.NASA_Data_row.) %>%
+  #Orders the mice ground first so they are leveled correctly (ground as the baseline)
+  arrange(desc(Mouse_specimen)) %>% 
+  #This pairs the mouse identifier names with what condition they were kept in (ground control (GC), vs flight (FLT))
+  mutate(Mouse_condition = case_when(str_detect(Mouse_specimen, 'FLT') ~ 'FLT',
+                                     str_detect(Mouse_specimen, 'GC') ~ 'GC')) %>% 
+  #Converts the data type of the conditions to being a factor
+  mutate_at('Mouse_condition', as.factor)
+
+#Produced a differential expressed object
+Mouse_DESeq <- DESeqDataSetFromMatrix(countData = NASA_Data_row, colData = mice_table, design = ~ Mouse_condition)
+#This converts the differential expression object into something more readable for other data analysis
+Mouse_DESeq_processed <- DESeq(Mouse_DESeq)
+#This turns the differential expression data into a readable table
+Mouse_DESeq_results <- results(Mouse_DESeq_processed, contrast=c("Mouse_condition","FLT","GC"))
+
+#Converts one of the readable differential sequenced outputs to something that can be plotted
+Mouse_DESeq_plotable <- vst(Mouse_DESeq_processed, blind=FALSE)
+
+#Turns one of the readable differential sequenced results into a table than can be manipulated
+Mouse_DESeq_Rtable <- as.data.frame(Mouse_DESeq_results)
+
+#Generates a table of just the significant results
+Sig_gene_table <- Mouse_DESeq_Rtable %>% 
+  #Filters out any results with a padj value more than 0.05
+  filter(padj < 0.05) %>% 
+  #Arranges the results by the log2FoldChange result, meaning the most up-regulated and most down-regulated genes are at each end of the table
+  arrange(log2FoldChange) %>% 
+  #Converts row names to a column
+  rownames_to_column('ENSEMBL')
+#Creates a vector of the most up-regulated genes
+top_10 <- Sig_gene_table %>%
+  #Samples the top 10
+  head(n=10) %>% 
+  #Extracts the ENSMUS numbers of these most up-regulated genes
+  pull('ENSEMBL')
+#Creates a vector of the most down-regulated genes
+bot_10 <- Sig_gene_table %>%
+  #Samples the bottom 10
+  tail(n=10) %>% 
+  #Extracts the ENSMUS numbers of these most down-regulated genes
+  pull('ENSEMBL')
+#Combines these most up/down regulated genes into one vector
+sig_gene <- c(top_10, bot_10)
+#Gets the gene names of the most up/down regulated genes
+sig_gene_symbol <- NASA_Data_anno %>%
+  #Filters down to just the ENSMUS numbers of the most up/down regulated genes
+  filter(ENSEMBL %in% sig_gene) %>% 
+  #Selects just the columns containing the ENSMUS numbers and the gene names
+  dplyr::select(ENSEMBL, mgi_symbol) %>% 
+  #Unfortunately, one of the significant genes name was not in the database used to identify the gene names, so this line of code adds it in
+  mutate(mgi_symbol = ifelse(row_number() == 20, "Gm45301",mgi_symbol))
+
+#Creates an empty vector for the loop to feed into
+Mouse_DESeq_Clist = vector("list", length = 20)
+#Loops for every entry into the significant gene list
+for (i in sig_gene) {
+  #Puts the output of plotCounts into the empty variable
+  Mouse_DESeq_Clist[[i]] <- plotCounts(Mouse_DESeq_processed,
+                                       #Attaches the gene name to the count data so the results can be analysed in context
+                                       gene=i,
+                                       #Identifies the condition groups to compare the mice transcriptome by
+                                       intgroup="Mouse_condition",
+                                       #Returns a table of data rather than a plot, so the data can be put into ggplot and better formatted
+                                       returnData=TRUE)
+  }
+#Combines all the outputs from the loop into one data frame
+Mouse_DESeq_Ctable_1 = do.call(rbind, Mouse_DESeq_Clist)
+#Improves the data frame
+Mouse_DESeq_Ctable_2 <- Mouse_DESeq_Ctable_1 %>% 
+  #Converts the row names to a column so the data in them can be manipulated
+  rownames_to_column('ENSEMBL_and_Mice') %>% 
+  #Splits the ENSMUS numbers and mouse specimen names into two columns so the ENSMUS numbers can be used for the data analysis
+  separate_wider_delim(ENSEMBL_and_Mice, ".", names = c('ENSEMBL', 'Mouse_specimen')) %>%
+  #Adds in the gene names as these are more useful than the ENSMUS numbers
+  merge(sig_gene_symbol,by="ENSEMBL", all=T)
+
+#Creates a list of just the log2FoldChange entries that are present - there was enough data to generate a number rather than enter NA into the data frame
+Gene_list <- Mouse_DESeq_Rtable %>% 
+  #Filters out the NA entries
+  filter(!is.na(log2FoldChange)) %>% 
+  #Pulls the log2FoldChange numbers into a list
+  pull(log2FoldChange)
+#Produces a version of the results table with the ENSMUS numbers as a column, and just the log2FoldChange values that are present and not NA
+Mouse_DESeq_Rtable_rn <- Mouse_DESeq_Rtable %>% 
+  #Turns the ENSMUS numbers from rownames to a column
+  rownames_to_column('ENSEMBL') %>% 
+  #Filters out the NA entries
+  filter(!is.na(log2FoldChange))
+#Uses the table with the ENSMUS numbers as a column to attach the log2FoldChange values to gene names
+names(Gene_list) <- Mouse_DESeq_Rtable_rn$ENSEMBL
+#Sorts the gene list from largest log2FoldChange value to smallest
+Gene_list = sort(Gene_list, decreasing = TRUE)
+#Creates a Gene Set Enrichment Analysis result
+gse <- gseGO(geneList=Gene_list, 
+             #Uses all the ontologies
+             ont ="ALL", 
+             #Identifies the gene ENSMUS numbers as being Ensembls
+             keyType = "ENSEMBL", 
+             #Requires the minimum size of each gene set to be 3
+             minGSSize = 3, 
+             #Requires the maximum size of each gene set to be 800
+             maxGSSize = 800, 
+             #Sets the p cut off value to 0.1
+             pvalueCutoff = 0.1, 
+             #Identifies the gene name database to be used as org.Mm.eg.db
+             OrgDb = org.Mm.eg.db, 
+             #Uses the padj method of BH (Benjamini & Hochberg)
+             pAdjustMethod = "BH")
+
+#Adds gene names to the gene set enrichment analysis
+gse_readable <- setReadable(gse, 'org.Mm.eg.db', keyType ="ENSEMBL")
+
+#Aligns the ground control as the reference
+Mouse_DESeq_plotable$Mouse_condition <- relevel(Mouse_DESeq_plotable$Mouse_condition, ref = "GC")
+```
+
+Total of 11 data frames were created.  
+
+```{r message=FALSE, warning=FALSE}
+#All data frames are displayed used 'kable(head())' to ensure only a few rows of the data frames are displayed to keep the knitted output at a reasonable length, and for captions to be added
+#The data with the ENSMUS numbers as row names
+kable(head(NASA_Data_row), caption = "Table 2. ENSMUS numbers as row names")
+
+#All of the genes matches to all of the gene names in the Ensembl data base
+kable(head(G_list), caption = "Table 3. Gene names and ENSMUS numbers")
+
+#The data with the gene names brought in, matched to the ENSMUS numbers
+kable(head(NASA_Data_anno), caption = "Table 4. Gene names and the data")
+
+#Lists the mice by their identifier, matched to what condition they were in (ground control (GC), vs flight (FLT))
+kable(head(mice_table), caption = "Table 5. Specimen names and matching condition")
+
+#The results of the differential sequence analysis in the form of a table
+kable(head(Mouse_DESeq_Rtable), caption = "Table 6. Differential sequence analysis")
+
+#The differential sequence analysis results with a p adjusted results below 0.05
+kable(head(Sig_gene_table), caption = "Table 7. Genes with significant results")
+
+#The gene names of the most up/down regulated genes with p adjusted values below 0.05
+kable(head(sig_gene_symbol), caption = "Table 8. ENSMUS numbers and names for significant genes") 
+
+#The results of the counts analysis
+kable(head(Mouse_DESeq_Ctable_1), caption = "Table 9. Count data for genes with significant results, and are the 10 most up/down-regulated genes")
+
+#The results of the counts analysis with the row names turned into two columns for the gene names and mouse specimen names, and the gene names
+kable(head(Mouse_DESeq_Ctable_2), caption = "Table 10. Significantly up/down-regulated gene count data table with mouse conditions and gene names")
+
+#ENSMUS numbers as a column, and just the log2FoldChange values that are present and not NA, for further processing down the line
+kable(head(Mouse_DESeq_Rtable_rn), caption = "Table 11. Differential sequence analysis")
+```
+
+## Results
+
+```{r message=FALSE, warning=FALSE}
+#Produces a PCA plot
+plotPCA(Mouse_DESeq_plotable, intgroup="Mouse_condition") + 
+  #Re-themes the plot
+  theme_minimal() + 
+  #Sets the x axis limits & intervals to ones that better display the data
+  scale_x_continuous(limits = c(-15, 21), breaks = seq(-15, 21, 2)) +
+  #Sets the y axis limits & intervals to ones that better display the data
+  scale_y_continuous(limits = c(-21, 11), breaks = seq(-20, 12, 2)) +
+  #Sets the colours for the two groups and the labels for them in the legend
+  scale_colour_manual(values = c('#00b300', '#404040'), labels = c('Ground', 'Space Flight')) +
+  #Re-titles the legend
+  guides(colour=guide_legend(title="Mouse Group")) +
+  #Adds a Caption to the graph   
+  labs(caption = "Fig. 1 - PCA plot comparing transcriptome variance.") +
+  #Aligns the caption to the left
+  theme(plot.caption.position = "plot",
+        plot.caption = element_text(hjust = 0))
+      
+#Box plot
+Mouse_DESeq_Ctable_2 %>% 
+  #Sets up ggplot for plotting
+  ggplot() +
+  #Specifies box plots
+  geom_boxplot() +
+  #Specifies the source for the x and y axis
+  aes(x = Mouse_condition, y = count) +
+  #Separates the plots by gene - using gene name creates a much better individual graph title than ENSMUS number
+  #Scales = 'free_y' means the graphs all have their own scale according to what works best for their data
+  facet_wrap('mgi_symbol', scales = 'free_y') +
+  #Changes the theme
+  theme_minimal() +
+  #Specifies the colours to be based on mouse condition
+  aes(colour = Mouse_condition) +
+  #Specifies the colours and labels to be used in the legend
+  scale_colour_manual(values = c('#404040', '#00b300'), labels = c('Space Flight', 'Ground')) +
+  #Re-titles the legend
+  guides(colour=guide_legend(title="Mouse Group")) +
+  #Improved y axis label
+  labs(y = 'Transcript Count',
+       #Caption for the plots
+       caption = "Fig. 2 - Box plots comparing the transcript counts for the 10 most up/down-regulated genes of the genes\nwith a significant results.") +
+  #No x axis title - same as legend
+  theme(axis.title.x=element_blank(),
+        #No x axis labels - same as legend
+        axis.text.x=element_blank(),
+        #No x axis tick marks (no point with no title or labels)
+        axis.ticks.x=element_blank()) +
+  #Aligns the caption to the left
+  theme(plot.caption.position = "plot",
+        plot.caption = element_text(hjust = 0))
+  
+#Volcano Plot
+Mouse_DESeq_Rtable %>% 
+  #Puts the ENSMUS numbers back into being a column so they can be used to add in the gene names
+  rownames_to_column('ENSEMBL') %>% 
+  #Makes a column of Yes/No for if it is one of the 10 most up-regulated and 10 most down-regulated genes with significant (<0.05) p adjusted values
+  mutate(Top_gene = case_when((ENSEMBL %in% sig_gene) ~ 'Yes', .default = "No")) %>% 
+  #Adds in the gene names for the 10 most up-regulated and 10 most down-regulated genes with significant (<0.05) p adjusted values, paired by the ENSMUS numbers
+  merge(sig_gene_symbol,by="ENSEMBL", all=T) %>% 
+  #Moves the gene names to next to (after) the ENSMUS numbers
+  relocate(mgi_symbol, .after = ENSEMBL) %>% 
+  #Filters out the NA entries
+  filter(!is.na(log2FoldChange)) %>% 
+  #Produces a log10 of the p adjusted values, easier to plot
+  mutate(log_p = -log10(padj)) %>% 
+  #Adds a column identifying which genes were up-regulated and which were down-regulated
+  mutate(Expr_status = case_when(log2FoldChange > 0 ~ 'Up', .default = 'Down')) %>% 
+  #Opens ggplot
+  ggplot() +
+  #Specifies a scatter plot
+  geom_point() +
+  #Specifies the source for the x and y axis, labels the genes that have gene names, and colours the plot by expression status (up/down)
+  aes(x = log2FoldChange, y = log_p, label = mgi_symbol, colour = Expr_status) +
+  #Allows the labels to be present even if they overlap
+  geom_label_repel(max.overlaps = Inf) +
+  #Sets the x axis limits & intervals to ones that better display the data
+  scale_x_continuous(limits = c(-14, 26), breaks = seq(-14, 26, 2)) +
+  #Sets the y axis limits & intervals to ones that better display the data
+  scale_y_continuous(limits = c(0, 32), breaks = seq(0, 32, 2)) +
+  #Changes the theme
+  theme_minimal() +
+  #Specifies the colours to use
+  scale_colour_manual(values = c('#ff0000', '#009900')) +
+  #Removes the legend
+  theme(legend.position="none") +
+  #Re-labels the x axis
+  labs(x = 'log2 Fold Change',
+       #Re-labels the y axis
+       y = 'log p',
+       #Adds a Caption to the graph   
+       caption = "Fig. 3 - Volcano plot displaying log2 fold change in gene regulation by log p, with the 10 most up/down-regulated genes\nwith significant results labelled. Red indicates down-regulation, green indicates up-regulation.") +
+  #Aligns the caption to the left
+  theme(plot.caption.position = "plot",
+        plot.caption = element_text(hjust = 0))
+
+#Gene set enrichment plot
+dotplot(gse, showCategory=10) + 
+  #Splits the plot into individual plots by up/down regulation
+  facet_grid(.~.sign) + 
+  #Re-themes the plots
+  theme_minimal() + 
+  #Sets the x axis limits & intervals to ones that better display the data
+  scale_x_continuous(limits = c(0, 0.9), breaks = seq(0, 0.9, 0.1)) +
+  #Re-labels the x axis
+  labs(x = 'Gene Ratio',
+       #Adds a caption to the plot
+       caption = 'Fig. 4 - Gene set enrichment plot. All the significant gene sets were ones that were up-regulated.') +
+  #Aligns the caption to the left
+  theme(plot.caption.position = "plot",
+        plot.caption = element_text(hjust = 0))
+
+#Heat plot
+heatplot(
+  #Uses the table with the gene names attached 
+  gse_readable,
+  #Limits it to 10 categories, in reality only 6 are produced anyway
+  showCategory = 10,
+  #'Dot' shape is a quadrilateral
+  symbol = "rect",
+  #Does not do an additional fold change as it is not needed
+  foldChange = NULL,
+  #Adjusts the labels to be better
+  label_format = 30) + 
+  #Makes the 'dots' into squares rather than rectangles
+  coord_equal() +
+  #Re-labels the x axis
+  labs(x = 'Gene',
+       #Adds a caption to the plot
+       caption = 'Fig. 5 - Heatplot, black box indicates presence of the gene in the gene set category, for significant gene sets.') +
+  #Aligns the caption to the left
+  theme(plot.caption.position = "plot",
+        plot.caption = element_text(hjust = 0))
+```
+
+The PCA plot shows the two groups are distinct, however the spaceflight group are more widely distributed than the ground control group, suggesting that while mice are normally similar in their transcriptomic presentation, in space their transcriptome can present in range of ways.  
+
+The box and volcano plots show the significant genes, with the 10 most up-regulated genes to be Cdkn1a; Hsd3b5; Gm3617; Gm45301; Lenep; Npas2; Rpl30-ps8; Rps6-ps3; Slco1a1 and Pnpla5, and the 10 most down-regulated genes to be Bhlhe41; Dbp; Gm10804; Gm45753; Gm7488; Mif-ps4; Per3; Rnf170-ps; Snai3 and Tas1r2.  
+
+The box plots show that when a gene has higher expression levels across the group, there is a wider distribution of levels to which the gene is transcribed. For example, the gene Dbp is down-regulated in space, with the highest count being around 500, while the mice on the ground had an interquartile range of 1500. The size of the range also varies between genes – Npas2 is up-regulated in space with an interquartile range of around 200, while Gm3617 is up-regulated with an interquartile range of around 20.    
+
+The volcano plot also shows this wide distribution for up-regulated genes, with Rpl30-ps8 having a much higher log2 fold change of almost 26, over 20 higher than the gene with next highest log2 fold change – Hsd3b5. Meanwhile the distribution of the down-regulated genes is much smaller – the lowest log2 fold change is about -7, and there are just genes between this and the main cluster starting at -4.  
+
+The gene set enrichment plot and heatmap show the significant sets to be ankyrin-1 complex; erythrocyte development; erythrocyte homeostasis; erythrocyte differentiation and myeloid cell homeostasis. Most of these have a high gene number count - 14 to 26, but a low gene ratio of 0.3 or less for all but ankyrin-1 complex, meaning that while a lot of the genes in each of these catagories is up-regulated, this is not a high percentage of the genes in each group, other than ankyrin-1 complex, which only has 6 of its genes up-regulated, but a gene ratio of 0.85. All gene sets with significant differences in regulation are up-regulated.    
+
+## Discussion
+The distribution seen in the PCA plot (fig. 1), can also be seen in other similar research, such as an investigation into sulfur metabolism. (12)  
+
+![Fig. 6 - PCA plot (12, figure 1c), showing ground control (black), artificial gravity (red), and zero gravity.](images/PCA_Kurosawa_et_al.png)  
+  
+Of the significantly up/down-regulated genes, not much is known about six – Gm3617; Gm45301; Gm10804; Gm 45753; Gm7488 and Lenep, and a further two are ribosome pseudogenes – Rpl30-ps8 and Rps6-ps3. Both pseudogenes are up-regulated, while the under researched genes are a mix. Pnpla5 controls lipid homeostasis and other related processes, and Rnf170-ps codes for a protein on the endoplasmic reticulum. The relationship between the function of these genes and spaceflight is not yet understood. Tas1r2 controls sweet taste receptor activity (25), which can seem unrelated to spaceflight, but patients undergoing radiation therapy also experience a change in taste, and studies have found that sweet taste buds can also be altered by space sickness and altitude differences. (26) A direct connection can be seen in the genes related to the circadian rhythm (Npas2, Bhlhe41, Dbp, Per3) (25) and spaceflight, as the normal day/night cycle is disrupted, so the day/night cycle transcriptome is disrupted too. (27) Related to the gene set enrichment analysis, both Mif-ps4 and Snai3 function within the blood system (25) and were down regulated in space flight, unlike the significant gene sets which were all up-regulated. Slco1a1 regulates drugs, toxins and endogenous metabolites balance in the body. (25) Its slight upregulation in the spaceflight mice could be due to increased levels of toxins present in space. (28) The cell cycle regulator, Cdkn1 (25), was significantly up-regulated, likely due the impacts of spaceflight on DNA damage meaning that better control of cell duplication is needed to avoid cancer or other diseases. (29) Hsd3b5 is related to cellular respiration (25) - mitochondrial dysregulation during spaceflight has been previously researched, our understanding of why is limited, although various elements of space living have been considered. (13)  
+
+Both the gene set enrichment plot (fig. 4) and heat map (fig. 5) show that significant gene sets are ones associated with blood - ankyrin-1 complex is responsible for red blood cell structure (30), myeloid cells are involved in the bloods immune response (31), and erythrocytes are red blood cells. (32) The impact of spaceflight on the blood is well known (33), but not the cause and effect - is spaceflight causing a change in transcriptome, or are the health complications changing it.  
+
+Previous research (12, 13) has found different results to that of this study - while this study has found significant changes in regulation for genes relating to toxin filtering and the mitochondria, they were not the most significant pathways; changes in Cdkn1a and Per3 have also been found in previous studies. (13) This could be explained by variations in study method, meaning that while the results of this study are not comparable, that should not be a cause for concern, especially when little spaceflight data exists.  
+
+One limitation of this study was the need to be selective about what to analyse. 660 genes were significant, but further analysing of all of these is beyond the scope of this investigation. The top 10 for up/down-regulation were further investigated, risking of eliminating interesting results outside this range.  Additionally, little is known about the spaceflight transcriptome in humans (11), although sampling the liver tissue can be a problematic procedure to do in space (34), so ideal methods should be researched. Further investigations into transcriptome change over time are also needed, as most space missions are longer than 33 days. (35)
+
+## References
+  
+    1.Spencer G. Genome.gov. National Human Genome Research Institute; 2012 [cited 2024 Dec 8]. Background on Mouse as a Model Organism. Available from: https://www.genome.gov/10005834/background-on-mouse-as-a-model-organism
+  
+
+  
+    2.Kiffer F, Boerma M, Allen A. Behavioral effects of space radiation: A comprehensive review of animal studies. Life Sciences in Space Research. 2019;21:1–21.
+   
+
+  
+    3.Bryda EC. The Mighty Mouse: the impact of rodents on advances in biomedical research. Missouri medicine. 2013;110(3):207–11.
+   
+
+  
+    4.Ostovar M. NASA. 1998 [cited 2024 Dec 8]. A Brief History of Animals in Space. Available from: https://www.nasa.gov/history/a-brief-history-of-animals-in-space/
+  
+
+  
+    5.NASA. NASA. [cited 2024 Dec 8]. April 1961 - First Human Entered Space. Available from: https://www.nasa.gov/image-article/april-1961-first-human-entered-space/
+  
+
+  
+    6.Proshchina AE, Krivova YS, Saveliev SC. Pancreas of C57 black mice after long-term space flight (Bion-M1 Space Mission). Life Sciences in Space Research. 2015;7:22–6.
+   
+
+  
+    7.Ruden DM, Bolnick A, Awonuga A, Abdulhasan M, Perez G, Puscheck EE, et al. Effects of Gravity, Microgravity or Microgravity Simulation on Early Mammalian Development. Stem Cells and Development. 2018;27(18):1230–6.
+   
+
+  
+    8.Bradbury P, Wu H, Choi JU, Rowan AE, Zhang H, Poole K, et al. Modeling the Impact of Microgravity at the Cellular Level: Implications for Human Disease. Frontiers in Cell and Developmental Biology. 2020 Feb 21;8.
+   
+
+  
+    9.Trefts E, Gannon M, Wasserman DH. The liver. Current Biology. 2017 Nov 6;27(21):R1147–51.
+   
+
+  
+    10.Baba S, Smith T, Hellmann J, Bhatnagar A, Carter K, Vanhoover A, et al. Space Flight Diet-Induced Deficiency and Response to Gravity-Free Resistive Exercise. Vol. 12, Nutrients. 2020.
+   
+
+  
+    11.Vinken M. Hepatology in space: Effects of spaceflight and simulated microgravity on the liver. Liver International. 2022 Oct 12;42(12):2599–606.
+   
+
+  
+    12.Kurosawa R, Sugimoto R, Imai H, Atsuji K, Yamada K, Kawano Y, et al. Impact of spaceflight and artificial gravity on sulfur metabolism in mouse liver: sulfur metabolomic and transcriptomic analysis. Scientific Reports. 2021;11(1):21786.
+   
+
+  
+    13.Barnette BL, Yu Y, Ullrich RL, Emmett MR. Mitochondrial Effects in the Liver of C57BL/6 Mice by Low Dose, High Energy, High Charge Irradiation. International Journal of Molecular Sciences. 2021 Oct 30;22(21):11806.
+   
+
+  
+    14.Li X, Wang CY. From bulk, single-cell to spatial RNA sequencing. International Journal of Oral Science. 2021 Nov 15;13(1).
+   
+
+  
+    15.Wickham H, Averick M, Bryan J, Chang W, McGowan L, François R, et al. Welcome to the Tidyverse. Journal of Open Source Software. 2019 Nov 21;4(43):1686.
+   
+
+  
+    16.Müller K. CRAN: Package here [Internet]. R package version 1.0.1; 2020 [cited 2024 Dec 9]. Available from: https://CRAN.R-project.org/package=here
+  
+
+  
+    17.Xie Y. knitr: A General-Purpose Package for Dynamic Report Generation in R [Internet]. R package version 1.49; 2024. Available from: https://yihui.org/knitr/
+  
+
+  
+    18.Morgan M, Ramos M. R package version 1.30.25. 2024 [cited 2024 Dec 9]. CRAN: Package BiocManager. Available from: https://CRAN.R-project.org/package=BiocManager
+  
+
+  
+    19.Drost HG, Paszkowski J. Biomartr: genomic data retrieval with R. Bioinformatics. 2017 Jan 20;33(8):1216–7.
+   
+
+  
+    20.Love MI, Anders S, Huber W. Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2. Genome Biology. 2014;15(12):550.
+   
+
+  
+    21.Yu G, Wang LG, Han Y, He QY. clusterProfiler: an R Package for Comparing Biological Themes Among Gene Clusters. OMICS: A Journal of Integrative Biology. 2012 May;16(5):284–7.
+   
+
+  
+    22.Carlson M. R package version 3.20.0. 2024. org.Mm.eg.db: Genome wide annotation for Mouse. Available from: https://bioconductor.org/packages/org.Mm.eg.db
+  
+
+  
+    23.Slowikowski K. https://ggrepel.slowkow.com/. 2024 [cited 2024 Dec 9]. ggrepel: Automatically Position Non-Overlapping Text Labels with “ggplot2.” Available from: https://github.com/slowkow/ggrepel
+  
+
+  
+    24.Globus R, Marcu O, Galazka J, Gebre S, Costes SV, Chakravarty K, et al. Rodent Research-1 (RR1) NASA Validation Flight: Mouse liver transcriptomic, proteomic, epigenomic and histology data. 2015 Dec;
+   
+
+  
+    25.NCBI. NCBI. [cited 2024 Dec 14]. Home - Gene. Available from: https://www.ncbi.nlm.nih.gov/gene/
+  
+
+  
+    26.Olabi AA, Lawless HT, Hunter JB, Levitsky DA, Halpern BP. The Effect of Microgravity and Space Flight on the Chemical Senses. Journal of Food Science. 2002 Mar;67(2):468–78.
+   
+
+  
+    27.Gundel A, Polyakov VV, Zulley J. The alteration of human sleep and circadian rhythms during spaceflight. Journal of Sleep Research. 1997 Mar;6(1):1–8.
+   
+
+  
+    28.Khan-Mayberry N, James JT, Tyl R, Lam C wing. Space Toxicology: Protecting Human Health During Space Operations. International Journal of Toxicology. 2011;30(1):3–18.
+   
+
+  
+    29.Moreno-Villanueva M, Wong M, Lu T, Zhang Y, Wu H. Interplay of space radiation and microgravity in DNA damage and DNA damage response. npj Microgravity. 2017;3(1):14.
+   
+
+  
+    30.Xia X, Liu S, Zhou ZH. Structure, dynamics and assembly of the ankyrin complex on human red blood cell membrane. Nature Structural &amp; Molecular Biology. 2022 Jun 2;29(7):698–705.
+   
+
+  
+    31.Kawamoto H, Minato N. Myeloid cells. The International Journal of Biochemistry & Cell Biology. 2004 Aug;36(8):1374–9.
+   
+
+  
+    32.Barbalato L, Pillarisetty LS. StatPearls. StatPearls Publishing; 2022 [cited 2024 Dec 12]. Histology, Red Blood Cell. Available from: https://www.ncbi.nlm.nih.gov/books/NBK539702/
+  
+
+  
+    33.Malhan D, Schoenrock B, Yalçin M, Blottner D, Relόgio A. Circadian regulation in aging: Implications for spaceflight and life on earth. Aging Cell. 2023 Jul 26;22(9).
+   
+
+  
+    34.Mayo Clinic. Mayo Clinic. 2023 [cited 2024 Dec 11]. Liver biopsy. Available from: https://www.mayoclinic.org/tests-procedures/liver-biopsy/about/pac-20394576
+  
+
+  
+    35.Kennedy Space Center Visitor Complex Blog. Kennedy Space Center. 2020 [cited 2024 Dec 12]. The 20 Most Frequently Asked Questions about the International Space Station. Available from: https://www.kennedyspacecenter.com/blog/the-20-most-frequently-asked-questions-about-the-international-space-station
+  
